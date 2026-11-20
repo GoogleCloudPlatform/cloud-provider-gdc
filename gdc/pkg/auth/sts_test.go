@@ -15,9 +15,15 @@
 package auth
 
 import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
 	"encoding/json"
+	"encoding/pem"
 	"fmt"
 	"net/http"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -177,5 +183,57 @@ func TestNewSTSTokenSource_WithCACert(t *testing.T) {
 	}
 	if tr.TLSClientConfig == nil || tr.TLSClientConfig.RootCAs == nil {
 		t.Error("expected RootCAs to be set in TLSClientConfig")
+	}
+}
+
+func TestNewCachedSTSTokenSource_CachesAndResets(t *testing.T) {
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		n := calls.Add(1)
+		w.WriteHeader(http.StatusOK)
+		_ = json.NewEncoder(w).Encode(&generateAccessTokenResp{
+			AccessToken: fmt.Sprintf("sts-token-%d", n),
+			ExpiresIn:   43200,
+		})
+	}))
+	defer server.Close()
+
+	privKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("failed to generate key: %v", err)
+	}
+	der, err := x509.MarshalECPrivateKey(privKey)
+	if err != nil {
+		t.Fatalf("failed to marshal private key: %v", err)
+	}
+	sa := &ServiceAccount{
+		Name:         "test-sa",
+		Project:      "test-project",
+		PrivateKeyID: "test-key-id",
+		PrivateKey:   string(pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: der})),
+		TokenURI:     server.URL,
+	}
+
+	// Exercise the token source returned by the exported constructor.
+	ts := NewCachedSTSTokenSource("audience", sa)
+	tok1, err := ts.Token()
+	if err != nil {
+		t.Fatalf("first Token() error: %v", err)
+	}
+	tok2, err := ts.Token()
+	if err != nil {
+		t.Fatalf("second Token() error: %v", err)
+	}
+	if got := calls.Load(); tok1.AccessToken != "sts-token-1" || tok2.AccessToken != "sts-token-1" || got != 1 {
+		t.Fatalf("expected cached token reuse (calls=%d, tok1=%q, tok2=%q)", got, tok1.AccessToken, tok2.AccessToken)
+	}
+
+	ts.ResetTokenOlderThan(time.Now().Add(time.Second))
+	tok3, err := ts.Token()
+	if err != nil {
+		t.Fatalf("post-reset Token() error: %v", err)
+	}
+	if got := calls.Load(); tok3.AccessToken != "sts-token-2" || got != 2 {
+		t.Fatalf("expected refreshed token after reset (calls=%d, tok3=%q)", got, tok3.AccessToken)
 	}
 }
