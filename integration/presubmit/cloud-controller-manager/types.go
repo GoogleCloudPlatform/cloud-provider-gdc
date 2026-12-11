@@ -29,6 +29,12 @@ const (
 	cleanupTimeout      = 5 * time.Minute
 	pollInterval        = 2 * time.Second
 
+	// staleTestResourceMinAge is the minimum age before startup cleanup treats a
+	// custom test Subnet (and LB objects referencing it) as orphaned. It exceeds
+	// the 30-minute integration job timeout (.github/workflows/integration-test.yaml)
+	// so a concurrently running PR's resources are never deleted.
+	staleTestResourceMinAge = 45 * time.Minute
+
 	// CCM deployment resource names
 	ccmAppName            = "gdch-cloud-controller-manager"
 	ccmConfigMapName      = "ccm-cloud-provider-config"
