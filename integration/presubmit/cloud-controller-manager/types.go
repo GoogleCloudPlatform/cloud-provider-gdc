@@ -32,8 +32,8 @@ const (
 	// CCM deployment resource names
 	ccmAppName            = "gdch-cloud-controller-manager"
 	ccmConfigMapName      = "ccm-cloud-provider-config"
-	ccmSASecretName       = "ccm-cloudprovider-sa"
-	ccmVClusterSecretName = "ccm-vcluster-kubeconfig"
+	ccmSASecretName       = "ccm-cloudprovider-sa"    // #nosec G101 -- Kubernetes Secret object name, not a credential
+	ccmVClusterSecretName = "ccm-vcluster-kubeconfig" // #nosec G101 -- Kubernetes Secret object name, not a credential
 
 	// Service annotations and labels supported by cloud-provider-gdc
 	lbTypeAnnotationKey                  = "networking.gke.io/load-balancer-type"
