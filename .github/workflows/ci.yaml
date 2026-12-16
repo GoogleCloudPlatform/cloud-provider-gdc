@@ -89,8 +89,44 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # make docker-images uses the daemon's built-in BuildKit driver directly,
+      # so avoid pulling an unused moby/buildkit container from Docker Hub and
+      # mirror Docker Hub pulls through mirror.gcr.io (with fallback to Docker Hub
+      # on cache misses, keeping canonical Dockerfile refs for Dependabot).
+      # Keep this step in sync with the same step in integration-test.yaml.
+      - name: Configure Docker Hub mirror
+        shell: bash
+        run: |
+          # Best effort: if the mirror cannot be configured, keep or restore the
+          # original daemon config and continue without it instead of failing.
+          cfg=/etc/docker/daemon.json
+          mirror=https://mirror.gcr.io
+          backup=$(mktemp)
+          candidate=$(mktemp)
+          had_cfg=false
+          if sudo test -s "$cfg"; then
+            sudo cp "$cfg" "$backup"
+            had_cfg=true
+          else
+            echo '{}' > "$backup"
+          fi
+          if ! jq --arg m "$mirror" '.["registry-mirrors"] = [$m] + ((.["registry-mirrors"] // []) | map(select(. != $m)))' "$backup" > "$candidate"; then
+            echo "::warning::Could not update ${cfg}; continuing without the ${mirror} Docker Hub mirror."
+            exit 0
+          fi
+          if sudo install -m 0644 "$candidate" "$cfg" && sudo systemctl restart docker && docker info > /dev/null; then
+            docker info --format 'Registry mirrors: {{json .RegistryConfig.Mirrors}}'
+            exit 0
+          fi
+          echo "::warning::Docker did not start with the ${mirror} Docker Hub mirror; restoring ${cfg} and continuing without it."
+          if [ "$had_cfg" = true ]; then
+            sudo install -m 0644 "$backup" "$cfg"
+          else
+            sudo rm -f "$cfg"
+          fi
+          sudo systemctl reset-failed docker.service docker.socket || true
+          sudo systemctl restart docker
+          docker info --format 'Registry mirrors: {{json .RegistryConfig.Mirrors}}'
 
       - name: Build Docker image
         run: make docker-images
