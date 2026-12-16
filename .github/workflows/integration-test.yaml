@@ -81,6 +81,43 @@ jobs:
           source /tmp/ci-bootstrap/ci-common.sh
           verify_and_prepare_ci
 
+      # Same step as in the docker-build job of ci.yaml. It is inlined rather than
+      # moved to scripts/ because this job only runs CI scripts loaded from main.
+      - name: Configure Docker Hub mirror
+        if: steps.preconditions.outputs.should_run == 'true'
+        shell: bash
+        run: |
+          # Best effort: if the mirror cannot be configured, keep or restore the
+          # original daemon config and continue without it instead of failing.
+          cfg=/etc/docker/daemon.json
+          mirror=https://mirror.gcr.io
+          backup=$(mktemp)
+          candidate=$(mktemp)
+          had_cfg=false
+          if sudo test -s "$cfg"; then
+            sudo cp "$cfg" "$backup"
+            had_cfg=true
+          else
+            echo '{}' > "$backup"
+          fi
+          if ! jq --arg m "$mirror" '.["registry-mirrors"] = [$m] + ((.["registry-mirrors"] // []) | map(select(. != $m)))' "$backup" > "$candidate"; then
+            echo "::warning::Could not update ${cfg}; continuing without the ${mirror} Docker Hub mirror."
+            exit 0
+          fi
+          if sudo install -m 0644 "$candidate" "$cfg" && sudo systemctl restart docker && docker info > /dev/null; then
+            docker info --format 'Registry mirrors: {{json .RegistryConfig.Mirrors}}'
+            exit 0
+          fi
+          echo "::warning::Docker did not start with the ${mirror} Docker Hub mirror; restoring ${cfg} and continuing without it."
+          if [ "$had_cfg" = true ]; then
+            sudo install -m 0644 "$backup" "$cfg"
+          else
+            sudo rm -f "$cfg"
+          fi
+          sudo systemctl reset-failed docker.service docker.socket || true
+          sudo systemctl restart docker
+          docker info --format 'Registry mirrors: {{json .RegistryConfig.Mirrors}}'
+
       - name: Log in to ghcr.io
         if: steps.preconditions.outputs.should_run == 'true'
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
